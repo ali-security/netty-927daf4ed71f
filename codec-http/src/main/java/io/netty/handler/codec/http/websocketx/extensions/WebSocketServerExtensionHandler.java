@@ -27,6 +27,8 @@ import io.netty.handler.codec.http.HttpHeaders;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponse;
 import io.netty.handler.codec.http.HttpResponseStatus;
+import io.netty.util.ReferenceCountUtil;
+import io.netty.util.internal.ObjectUtil;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -47,7 +49,8 @@ import java.util.Queue;
  * <tt>io.netty.handler.codec.http.websocketx.extensions.compression.WebSocketServerCompressionHandler</tt>.
  */
 public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
-
+    private static final int DEFAULT_MAX_PIPELINE_DEPTH = 128;
+    private final int maxPipelineDepth;
     private final List<WebSocketServerExtensionHandshaker> extensionHandshakers;
 
     private final Queue<List<WebSocketServerExtension>> validExtensions =
@@ -61,12 +64,33 @@ public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
      *      with fallback configuration.
      */
     public WebSocketServerExtensionHandler(WebSocketServerExtensionHandshaker... extensionHandshakers) {
+        this(DEFAULT_MAX_PIPELINE_DEPTH, extensionHandshakers);
+    }
+
+    /**
+     * Constructor
+     *
+     * @param maxPipelineDepth
+     *      The maximum number of pipelined upgrade requests.
+     * @param extensionHandshakers
+     *      The extension handshaker in priority order. A handshaker could be repeated many times
+     *      with fallback configuration.
+     */
+    public WebSocketServerExtensionHandler(
+        int maxPipelineDepth, WebSocketServerExtensionHandshaker... extensionHandshakers) {
+        this.maxPipelineDepth = ObjectUtil.checkPositive(maxPipelineDepth, "maxPipelineDepth");
         this.extensionHandshakers = Arrays.asList(checkNonEmpty(extensionHandshakers, "extensionHandshakers"));
     }
 
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
         if (msg instanceof HttpRequest) {
+            if (maxPipelineDepth <= validExtensions.size()) {
+                ReferenceCountUtil.release(msg);
+                ctx.close();
+                throw new IllegalStateException("maxPipelineDepth exceeded: " + maxPipelineDepth);
+            }
+
             List<WebSocketServerExtension> validExtensionsList = null;
             HttpRequest request = (HttpRequest) msg;
 
